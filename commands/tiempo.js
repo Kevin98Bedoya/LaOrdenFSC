@@ -1,30 +1,7 @@
 const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { getUserRank, getRankData, getRankIndex, RANGOS, RANGOS_NOMBRES, getUserHistory, getRankEmoji } = require('../utils');
+const { calculateWeightedTime } = require('../timeCalc');
 
-function calculateWeightedTime(currentRankName, previousRankName, playerCount = 4) {
-    const currentData = getRankData(currentRankName);
-    
-    let baseTime = currentData.time;
-    if (playerCount === 3) baseTime = currentData.time3p;
-    else if (playerCount === 2) baseTime = currentData.time2p;
-
-    if (previousRankName) {
-        const cIndex = getRankIndex(currentRankName);
-        const pIndex = getRankIndex(previousRankName);
-
-        // Penalizar solo si el rango anterior era mayor (mejor) que el actual
-        if (pIndex > cIndex) {
-            const previousData = getRankData(previousRankName);
-            let prevTime = previousData.time;
-            if (playerCount === 3) prevTime = previousData.time3p;
-            else if (playerCount === 2) prevTime = previousData.time2p;
-            
-            return (baseTime * (2 / 3)) + (prevTime * (1 / 3));
-        }
-    }
-
-    return baseTime;
-}
 
 module.exports = {
     data: new SlashCommandBuilder()

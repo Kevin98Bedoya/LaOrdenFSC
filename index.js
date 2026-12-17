@@ -9,8 +9,10 @@ const http = require('node:http');
 const { Client, Collection, GatewayIntentBits, Options } = require('discord.js');
 
 // Servidor HTTP simple para mantener Render despierto mediante pings
-const PORT = process.env.PORT || 10000;
+const PORT = process.env.PORT || process.env.SERVER_PORT || 10000;
+const { handleApi } = require('./modApi');
 http.createServer((req, res) => {
+	if (handleApi(req, res, client)) return;
 	res.writeHead(200, { 'Content-Type': 'text/plain' });
 	res.end('Bot de Discord activo');
 }).listen(PORT, () => {
@@ -93,7 +95,7 @@ client.on('interactionCreate', async interaction => {
 	}
 
 	// --- 1. Verificación de Comandos de Administrador / Oficial ---
-	const adminCommands = ['nuevo', 'temporada-eliminar', 'temporada-nueva', 'temporada-reiniciar'];
+	const adminCommands = ['nuevo', 'vincular-forzar', 'temporada-eliminar', 'temporada-nueva', 'temporada-reiniciar'];
 	if (adminCommands.includes(commandName)) {
 		const isAdmin = interaction.memberPermissions && interaction.memberPermissions.has('Administrator');
 		const hasOficialRole = interaction.member && interaction.member.roles && interaction.member.roles.cache.some(r => r.name.toLowerCase() === 'oficial');

@@ -1,2 +1,10 @@
 node_modules/
 .env
+
+# Datos locales del bot
+vinculos.json
+vinculos.json.tmp
+
+# Mods de Spiral Knights: referencias y nuestro mod
+references/
+mod-rangos/
