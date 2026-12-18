@@ -153,6 +153,7 @@ async function asignarDuo(interaction, assignments, voltMessage, officialMessage
         dmMessage += `D27: ${p.roles.D27Box.icon} | ${p.roles.D27Wolver.icon} | ${p.roles.D27Last.icon}\n--------------------------------\n`;
         dmMessage += `D28: ${p.roles.D28Water.icon} | ${p.roles.D28Boost.icon}\n`;
 
+        p.wormhole = wormholeNames.includes(p.displayName); // lo lee modRoles.js (roles en el juego)
         if (wormholeNames.includes(p.displayName)) {
             dmMessage = `⚠️ **Recordatorio:** ¡Necesitas tener el Wormhole instalado!\n\n` + dmMessage;
         }
@@ -309,6 +310,7 @@ async function asignarTrio(interaction, assignments, voltMessage, officialMessag
         dmMessage += `D27: ${p.roles.D27Box.icon} | ${p.roles.D27Wolver.icon} | ${p.roles.D27Last.icon}\n--------------------------------\n`;
         dmMessage += `D28: ${p.roles.D28Water.icon} | ${p.roles.D28Boost.icon}\n`;
 
+        p.wormhole = true; // en trío todos lo necesitan
         dmMessage = `⚠️ **Recordatorio:** ¡Necesitas tener el Wormhole instalado!\n\n` + dmMessage;
         if (officialMessage) {
             dmMessage = `✅ **Asignación Oficial** (Aprobado para Rango)\n\n` + dmMessage;
@@ -545,6 +547,7 @@ async function asignarSquad(interaction, assignments, voltMessage, officialMessa
             needsWormholeWarning = true;
         }
 
+        p.wormhole = needsWormholeWarning;
         if (needsWormholeWarning) {
             dmMessage = `⚠️ **Recordatorio:** ¡Necesitas tener el Wormhole instalado!\n\n` + dmMessage;
         }

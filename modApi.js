@@ -3,12 +3,15 @@
 // POST /api/link  {code, knight}   (canjea un código de /vincular)
 // POST /api/focus {names:[quien_sube, compa2, ...]}   (/subir: fija quién sube de rango; lo ven los demás mods)
 // GET  /api/focus?name=Caballero&since=ID   (los mods consultan si su party tiene un objetivo nuevo)
+// En una subida a S / S+ el POST genera además los roles aleatorios oficiales (modRoles.js): cada mod recibe los suyos (myRoles).
 // Cabecera obligatoria: x-api-key = MOD_API_KEY
 const { getUserRank, getUserHistory, RANGOS, getRankIndex } = require('./utils');
 const { computeTarget } = require('./timeCalc');
-const { userOfKnight, redeem } = require('./links');
+const { userOfKnight, redeem, link, validKnightName } = require('./links');
+const { generateOfficialRoles } = require('./modRoles');
 
 const CACHE_MS = 60 * 1000;
+const MEMBERS = Symbol('members'); // GuildMember de cada caballero en resolveParty; JSON.stringify no lo incluye
 const memberCache = new Map(); // nombre en minúsculas -> { at, member }
 
 function send(res, status, body) {
@@ -34,7 +37,16 @@ async function findMember(guild, name) {
             const results = await guild.members.search({ query: name, limit: 10 });
             const match = results.find(m => [m.nickname, m.user.globalName, m.user.username, m.displayName]
                 .some(n => n && n.toLowerCase() === key));
-            if (match) result = { member: match, source: 'nickname' };
+            if (match) {
+                result = { member: match, source: 'nickname' };
+                // Vinculación automática: si el APODO del servidor es exactamente el nombre del caballero (y ese
+                // caballero aún no está vinculado), se guarda el vínculo para que no dependa de que el apodo no cambie.
+                if (match.nickname && match.nickname.toLowerCase() === key && validKnightName(name)) {
+                    const linked = link(match.id, name);
+                    if (linked.ok) console.log(`[VINCULOS] Vínculo automático por apodo: ${name} -> ${match.id}`);
+                    else console.warn(`[VINCULOS] No se vinculó "${name}" automáticamente: ${linked.message}`);
+                }
+            }
         }
     } catch (error) {
         console.warn(`[MOD-API] No se pudo buscar a "${name}":`, error.message);
@@ -57,9 +69,11 @@ function validateNames(names, min = 1) {
 // Busca el rango de cada uno (names[0] es quien sube) y calcula el tiempo objetivo.
 async function resolveParty(guild, names) {
     const players = [];
+    const members = [];
     for (const name of names) {
         const { member, source } = await findMember(guild, name);
         const history = member ? getUserHistory(member) : null;
+        members.push(member || null);
         players.push({
             name,
             found: !!member,
@@ -87,6 +101,7 @@ async function resolveParty(guild, names) {
     const result = computeTarget(players);
     return {
         ...result,
+        [MEMBERS]: members,
         players: players.map(p => ({ name: p.name, found: p.found, source: p.source, assumed: !!p.assumed, rank: p.currentRank, previousRank: p.previousRank }))
     };
 }
@@ -107,6 +122,10 @@ async function handleParty(url, res, client) {
 // creciente que sustituye al anterior para todos los de esa party; uno que no cumple los requisitos no cambia nada.
 const FOCUS_TTL_MS = 6 * 60 * 60 * 1000;
 const focusByKnight = new Map();
+const lastSeen = new Map(); // caballero (minúsculas) -> última vez que su mod consultó /api/focus
+const MOD_ALIVE_MS = 20 * 1000;
+const touch = name => lastSeen.set(String(name).toLowerCase(), Date.now());
+const hasMod = name => Date.now() - (lastSeen.get(String(name).toLowerCase()) || 0) < MOD_ALIVE_MS;
 let focusSeq = 0;
 
 function nextFocusId() {
@@ -136,6 +155,13 @@ function readJsonBody(req, res, onData) {
     });
 }
 
+// Objetivo tal como lo ve un caballero: sin los roles de los demás (el mod de cada uno solo recibe los suyos).
+function focusJson(focus, knight) {
+    const { roles, ...rest } = focus;
+    const mine = roles ? roles.get(String(knight).toLowerCase()) : null;
+    return { ...rest, changed: true, myRoles: mine || null };
+}
+
 // POST /api/focus  { "names": ["QuienSube", "Compa2", ...] }
 async function handleFocusPost(req, res, client) {
     const guild = client.guilds.cache.get(process.env.GUILD_ID);
@@ -147,13 +173,22 @@ async function handleFocusPost(req, res, client) {
             const problem = validateNames(names, 2);
             if (problem) return send(res, 400, { ok: false, reason: 'names', message: problem });
 
+            touch(names[0]); // quien escribe /subir tiene el mod
             const result = await resolveParty(guild, names);
             if (!result.ok) return send(res, 200, result); // no cumple: el objetivo anterior se mantiene
 
-            const focus = { id: nextFocusId(), at: Date.now(), ranker: names[0], names, ...result };
+            // Subir a S o S+ exige roles aleatorios: se generan ya, y consumen uno de los 3 intentos de quien sube.
+            let roles = null;
+            if (result.isSRankUp) {
+                roles = await generateOfficialRoles({ guild, names, members: result[MEMBERS], nextRank: result.nextRank, hasMod });
+                if (!roles.ok) return send(res, 200, { ok: false, reason: roles.reason, message: roles.message });
+            }
+
+            const focus = { id: nextFocusId(), at: Date.now(), ranker: names[0], names, ...result, roles: roles ? roles.byKnight : null, attemptsLeft: roles ? roles.attemptsLeft : null };
+            delete focus[MEMBERS];
             pruneFocus();
             for (const name of names) focusByKnight.set(name.toLowerCase(), focus);
-            send(res, 200, { ...focus, changed: true });
+            send(res, 200, focusJson(focus, names[0]));
         } catch (error) {
             console.error('[MOD-API] Error:', error);
             send(res, 500, { ok: false, reason: 'error', message: 'Error interno del bot.' });
@@ -165,13 +200,14 @@ async function handleFocusPost(req, res, client) {
 function handleFocusGet(url, res) {
     const name = (url.searchParams.get('name') || '').trim().toLowerCase();
     if (!name) return send(res, 400, { ok: false, reason: 'names', message: 'Falta el nombre del caballero.' });
+    touch(name);
     const since = Number(url.searchParams.get('since')) || 0;
 
     const focus = focusByKnight.get(name);
     if (!focus || focus.at < Date.now() - FOCUS_TTL_MS || focus.id <= since) {
         return send(res, 200, { ok: true, changed: false });
     }
-    send(res, 200, { ...focus, changed: true });
+    send(res, 200, focusJson(focus, name));
 }
 
 // POST /api/link  { "code": "ABC123", "knight": "NombreDelCaballero" }
