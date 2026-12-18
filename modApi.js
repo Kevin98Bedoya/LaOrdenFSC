@@ -3,6 +3,8 @@
 // POST /api/link  {code, knight}   (canjea un código de /vincular)
 // POST /api/focus {names:[quien_sube, compa2, ...]}   (/subir: fija quién sube de rango; lo ven los demás mods)
 // GET  /api/focus?name=Caballero&since=ID   (los mods consultan si su party tiene un objetivo nuevo)
+// POST /api/kills {me, names:[...], state:'running'|'finished', counts:{"25":[otros,slags,oilers],"26":[..],"27":[..]}}
+//   (cada mod cuenta lo que ve morir; el bot junta lo de todo el equipo y devuelve el MAYOR de cada contador)
 // En una subida a S / S+ el POST genera además los roles aleatorios oficiales (modRoles.js): cada mod recibe los suyos (myRoles).
 // Cabecera obligatoria: x-api-key = MOD_API_KEY
 const { getUserRank, getUserHistory, RANGOS, getRankIndex } = require('./utils');
@@ -230,6 +232,64 @@ function handleLink(req, res) {
     });
 }
 
+// ---- enemigos matados por el equipo (/api/kills) ----
+// Un mod solo cuenta los monstruos que ve morir: quien sale de la misión (WormHole) en plena animación de un Trojan no lo
+// cuenta, aunque lo haya matado. Cada mod manda sus contadores y se toma el mayor de cada uno entre todo el equipo.
+// Una sesión es la run de un equipo (los mismos nombres, ordenados). Acaba cuando alguien manda 'finished'; se da un margen
+// para que los demás consulten, y después la siguiente run empieza una sesión nueva.
+const KILLS_GRACE_MS = 90 * 1000;
+const KILLS_IDLE_MS = 2 * 60 * 60 * 1000;
+const KILL_DEPTHS = ['25', '26', '27'];
+const killSessions = new Map(); // nombres ordenados en minúsculas -> { at, finishedAt, counts }
+
+function parseCounts(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const counts = {};
+    for (const depth of KILL_DEPTHS) {
+        const arr = raw[depth];
+        if (!Array.isArray(arr) || arr.length !== 3) return null;
+        if (!arr.every(n => Number.isInteger(n) && n >= 0 && n <= 1000)) return null;
+        counts[depth] = arr;
+    }
+    return counts;
+}
+
+function mergeKills(names, state, counts) {
+    const now = Date.now();
+    for (const [key, session] of killSessions) if (now - session.at > KILLS_IDLE_MS) killSessions.delete(key);
+
+    const key = names.map(n => n.toLowerCase()).sort().join(',');
+    let session = killSessions.get(key);
+    if (session && session.finishedAt && now - session.finishedAt > KILLS_GRACE_MS) session = null; // la run anterior ya acabó
+    if (!session) {
+        session = { at: now, finishedAt: 0, counts: Object.fromEntries(KILL_DEPTHS.map(d => [d, [0, 0, 0]])) };
+        killSessions.set(key, session);
+    }
+    session.at = now;
+    if (state === 'finished' && !session.finishedAt) session.finishedAt = now;
+    for (const depth of KILL_DEPTHS) {
+        counts[depth].forEach((n, i) => { if (n > session.counts[depth][i]) session.counts[depth][i] = n; });
+    }
+    return session.counts;
+}
+
+function handleKillsPost(req, res) {
+    readJsonBody(req, res, data => {
+        const names = Array.isArray(data.names) ? data.names.map(n => String(n).trim()).filter(Boolean) : [];
+        const problem = validateNames(names, 2);
+        if (problem) return send(res, 400, { ok: false, reason: 'names', message: problem });
+        if (!names.some(n => n.toLowerCase() === String(data.me || '').trim().toLowerCase())) {
+            return send(res, 400, { ok: false, reason: 'names', message: 'El caballero no está en el equipo.' });
+        }
+        if (data.state !== 'running' && data.state !== 'finished') {
+            return send(res, 400, { ok: false, reason: 'state', message: 'Estado no válido.' });
+        }
+        const counts = parseCounts(data.counts);
+        if (!counts) return send(res, 400, { ok: false, reason: 'counts', message: 'Contadores no válidos.' });
+        send(res, 200, { ok: true, counts: mergeKills(names, data.state, counts) });
+    });
+}
+
 // Devuelve true si la petición era de la API (y ya fue respondida).
 function handleApi(req, res, client) {
     const url = new URL(req.url, 'http://localhost');
@@ -250,6 +310,8 @@ function handleApi(req, res, client) {
         handleLink(req, res);
     } else if (req.method === 'POST' && url.pathname === '/api/focus') {
         handleFocusPost(req, res, client);
+    } else if (req.method === 'POST' && url.pathname === '/api/kills') {
+        handleKillsPost(req, res);
     } else if (req.method === 'GET' && url.pathname === '/api/focus') {
         handleFocusGet(url, res);
     } else {
